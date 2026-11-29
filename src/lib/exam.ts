@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { codesEqual, hashKey, newToken, newUploadCode } from "./auth";
-import { sql, withTransaction, type Row } from "./db";
+import { codesEqual, hashKey, hashesEqual, newToken, newUploadCode } from "./auth";
+import { sql, withTransaction, type Query, type Row } from "./db";
 import { ExamError } from "./errors";
 import { safeFilename, sniffMime } from "./files";
 import {
@@ -11,12 +11,13 @@ import {
   parseAwarded,
   parseMaxMarks,
   plainText,
+  spreadsheetText,
   totalAwarded,
 } from "./format";
 import { LIMITS } from "./limits";
 import { isId, isStudentToken, isTeacherKey } from "./tokens";
 import type { CreatedExam, DeskPayload, DeskStudent, PageInfo, PublicExam, Question, StoredPage, StudentSession } from "./types";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 
 type ExamRow = {
   id: string;
@@ -26,8 +27,6 @@ type ExamRow = {
   teacher_name: string;
   student_token: string;
   created_at: string | Date;
-  code_fails: number | string;
-  code_lock_until: string | Date | null;
 };
 
 export function creationAllowed(total: number, recent: number) {
@@ -53,22 +52,53 @@ function toBool(value: unknown): boolean {
   return value === true || value === "t" || value === "true" || value === 1;
 }
 
-function locked(row: Pick<ExamRow, "code_lock_until">): boolean {
-  if (!row.code_lock_until) return false;
-  return new Date(row.code_lock_until).getTime() > Date.now();
+async function assertCodeOpen(examId: string, ipHash: string) {
+  const rows = await sql<{ lock_until: string | Date | null }>(
+    "select lock_until from code_attempts where exam_id = $1 and ip_hash = $2",
+    [examId, ipHash],
+  );
+  const until = rows[0]?.lock_until;
+  if (until && new Date(until).getTime() > Date.now()) {
+    throw new ExamError(429, "Too many attempts. Try again later.");
+  }
 }
 
-async function registerFailure(examId: string) {
+async function recordCodeFailure(examId: string, ipHash: string) {
   await sql(
-    `update exams
-     set code_fails = code_fails + 1,
-         code_lock_until = case
-           when code_fails + 1 >= $2 then now() + interval '15 minutes'
-           else code_lock_until
-         end
-     where id = $1`,
-    [examId, LIMITS.codeFailures],
+    `insert into code_attempts (exam_id, ip_hash, fails, lock_until)
+     values ($1, $2, 1, case when 1 >= $3 then now() + interval '15 minutes' else null end)
+     on conflict (exam_id, ip_hash) do update set
+       fails = case
+         when code_attempts.lock_until is not null and code_attempts.lock_until <= now() then 1
+         else code_attempts.fails + 1
+       end,
+       lock_until = case
+         when (
+           case
+             when code_attempts.lock_until is not null and code_attempts.lock_until <= now() then 1
+             else code_attempts.fails + 1
+           end
+         ) >= $3 then now() + interval '15 minutes'
+         when code_attempts.lock_until is not null and code_attempts.lock_until <= now() then null
+         else code_attempts.lock_until
+       end`,
+    [examId, ipHash, LIMITS.codeFailures],
   );
+}
+
+async function insertRows(query: Query, table: string, columns: string[], rows: unknown[][]) {
+  const width = columns.length;
+  const size = 400;
+  for (let start = 0; start < rows.length; start += size) {
+    const chunk = rows.slice(start, start + size);
+    const params: unknown[] = [];
+    const values = chunk.map((row, rowIndex) => {
+      params.push(...row);
+      const placeholders = columns.map((_, column) => `$${rowIndex * width + column + 1}`);
+      return `(${placeholders.join(", ")})`;
+    });
+    await query(`insert into ${table} (${columns.join(", ")}) values ${values.join(", ")}`, params);
+  }
 }
 
 function freshCode(used: Set<string>): string {
@@ -119,7 +149,7 @@ export function parseCreateBody(body: unknown) {
   return { title, className, subject, teacherName, questions, students };
 }
 
-export async function createExam(body: unknown): Promise<CreatedExam> {
+export async function createExam(body: unknown, ipHash: string): Promise<CreatedExam> {
   const input = parseCreateBody(body);
   const id = randomUUID();
   const teacherKey = newToken();
@@ -127,40 +157,41 @@ export async function createExam(body: unknown): Promise<CreatedExam> {
   const used = new Set<string>();
   const questionIds = input.questions.map(() => randomUUID());
   const studentRows = input.students.map((student) => ({ ...student, id: randomUUID(), code: freshCode(used) }));
+  const markRows = studentRows.flatMap((student) => questionIds.map((questionId) => [student.id, questionId, null, ""]));
 
   await withTransaction(async (query) => {
+    await query("select pg_advisory_xact_lock(7272742)");
     const totals = await query<{ count: number | string }>("select count(*)::int as count from exams");
     const recent = await query<{ count: number | string }>(
       "select count(*)::int as count from exams where created_at > now() - interval '1 hour'",
     );
+    const address = await query<{ count: number | string }>(
+      "select count(*)::int as count from exam_creates where ip_hash = $1 and created_at > now() - interval '1 hour'",
+      [ipHash],
+    );
     creationAllowed(Number(totals[0]?.count ?? 0), Number(recent[0]?.count ?? 0));
+    if (Number(address[0]?.count ?? 0) >= LIMITS.maxCreatesPerAddressPerHour) {
+      throw new ExamError(429, "Too many exams were created from this network this hour. Try again later.");
+    }
     await query(
       `insert into exams (id, title, class_name, subject, teacher_name, teacher_key_hash, student_token)
        values ($1, $2, $3, $4, $5, $6, $7)`,
       [id, input.title, input.className, input.subject, input.teacherName, hashKey(teacherKey), studentToken],
     );
-    for (let index = 0; index < input.questions.length; index += 1) {
-      const question = input.questions[index];
-      await query("insert into questions (id, exam_id, position, label, max_marks) values ($1, $2, $3, $4, $5)", [
-        questionIds[index],
-        id,
-        index + 1,
-        question.label,
-        question.maxMarks,
-      ]);
-    }
-    for (const student of studentRows) {
-      await query(
-        "insert into students (id, exam_id, roll_no, name, upload_code) values ($1, $2, $3, $4, $5)",
-        [student.id, id, student.rollNo, student.name, student.code],
-      );
-      for (const questionId of questionIds) {
-        await query("insert into marks (student_id, question_id, awarded, comment) values ($1, $2, null, '')", [
-          student.id,
-          questionId,
-        ]);
-      }
-    }
+    await query("insert into exam_creates (id, ip_hash) values ($1, $2)", [randomUUID(), ipHash]);
+    await insertRows(
+      query,
+      "questions",
+      ["id", "exam_id", "position", "label", "max_marks"],
+      input.questions.map((question, index) => [questionIds[index], id, index + 1, question.label, question.maxMarks]),
+    );
+    await insertRows(
+      query,
+      "students",
+      ["id", "exam_id", "roll_no", "name", "upload_code"],
+      studentRows.map((student) => [student.id, id, student.rollNo, student.name, student.code]),
+    );
+    await insertRows(query, "marks", ["student_id", "question_id", "awarded", "comment"], markRows);
   });
 
   return {
@@ -320,50 +351,62 @@ function sessionFrom(student: Row, pages: PageInfo[]): StudentSession {
   };
 }
 
-export async function openSession(token: string, rawCode: string, studentId?: string): Promise<StudentSession> {
+export async function openSession(token: string, rawCode: string, ipHash: string, studentId?: string): Promise<StudentSession> {
   const exam = await examByToken(token);
-  if (locked(exam)) throw new ExamError(429, "Too many attempts. Try again later.");
+  await assertCodeOpen(exam.id, ipHash);
   const code = normalizeCode(rawCode);
   const students = await sql("select * from students where exam_id = $1", [exam.id]);
   const match = students.find((student) => codesEqual(normalizeCode(String(student.upload_code)), code));
   const chosen = studentId ? students.find((student) => String(student.id) === studentId) : undefined;
-  if (!match || code.length !== 8 || (studentId && chosen?.id !== match.id)) {
-    await registerFailure(exam.id);
+  if (!match || code.length !== 8 || (studentId && String(chosen?.id ?? "") !== String(match.id))) {
+    await recordCodeFailure(exam.id, ipHash);
     throw new ExamError(401, "That code does not match a student on this paper.");
   }
-  await sql("update exams set code_fails = 0, code_lock_until = null where id = $1", [exam.id]);
   return sessionFrom(match, await pagesForStudent(String(match.id)));
 }
 
 export async function addPage(
   studentId: string,
   rawCode: string,
+  ipHash: string,
   file: { filename: string; bytes: Uint8Array },
   replace: boolean,
 ): Promise<StudentSession> {
   if (!isId(studentId)) throw new ExamError(404, "That student was not found.");
-  const rows = await sql("select * from students where id = $1", [studentId]);
+  const rows = await sql<{ exam_id: string; upload_code: string }>("select exam_id, upload_code from students where id = $1", [studentId]);
   const student = rows[0];
   if (!student) throw new ExamError(404, "That student was not found.");
+  await assertCodeOpen(String(student.exam_id), ipHash);
   const code = normalizeCode(rawCode);
   if (!codesEqual(code, normalizeCode(String(student.upload_code)))) {
+    await recordCodeFailure(String(student.exam_id), ipHash);
     throw new ExamError(401, "That code does not match a student on this paper.");
   }
-  if (student.validated_at) throw new ExamError(409, "This script is locked.");
   if (file.bytes.byteLength === 0) throw new ExamError(400, "That file is empty.");
   if (file.bytes.byteLength > LIMITS.maxFileBytes) throw new ExamError(413, "Each page must be 6 MB or smaller.");
   const mime = sniffMime(file.bytes);
   if (!mime) throw new ExamError(400, "Save the page as a JPG, PNG, WEBP, or PDF.");
 
   await withTransaction(async (query) => {
-    const existing = await query<{ count: number | string }>(
-      "select count(*)::int as count from pages where student_id = $1",
+    await query("select pg_advisory_xact_lock(7272743)");
+    const current = await query<{ validated_at: string | Date | null; upload_code: string }>(
+      "select validated_at, upload_code from students where id = $1 for update",
       [studentId],
     );
-    const count = Number(existing[0]?.count ?? 0);
+    const lockedStudent = current[0];
+    if (!lockedStudent) throw new ExamError(404, "That student was not found.");
+    if (!codesEqual(code, normalizeCode(String(lockedStudent.upload_code)))) {
+      throw new ExamError(401, "That code does not match a student on this paper.");
+    }
+    if (lockedStudent.validated_at) throw new ExamError(409, "This script is locked.");
     if (replace) await query("delete from pages where student_id = $1", [studentId]);
-    else if (count >= LIMITS.maxPagesPerStudent) {
+    const existing = await query<{ count: number | string }>("select count(*)::int as count from pages where student_id = $1", [studentId]);
+    if (!replace && Number(existing[0]?.count ?? 0) >= LIMITS.maxPagesPerStudent) {
       throw new ExamError(400, `A script can have at most ${LIMITS.maxPagesPerStudent} pages.`);
+    }
+    const used = await query<{ total: number | string }>("select coalesce(sum(octet_length(bytes)), 0)::bigint as total from pages");
+    if (Number(used[0]?.total ?? 0) + file.bytes.byteLength > LIMITS.maxStoredBytes) {
+      throw new ExamError(413, "The script store is full.");
     }
     const positions = await query<{ position: number | string }>(
       "select coalesce(max(position), 0) + 1 as position from pages where student_id = $1",
@@ -397,7 +440,9 @@ export async function readPage(
   );
   const page = rows[0];
   if (!page) throw new ExamError(404, "That page was not found.");
-  const teacherOk = Boolean(auth.teacherKey && isTeacherKey(auth.teacherKey) && hashKey(auth.teacherKey) === page.teacher_key_hash);
+  const teacherOk = Boolean(
+    auth.teacherKey && isTeacherKey(auth.teacherKey) && hashesEqual(hashKey(auth.teacherKey), String(page.teacher_key_hash)),
+  );
   const code = normalizeCode(auth.uploadCode ?? "");
   const studentOk = codesEqual(code, normalizeCode(String(page.upload_code)));
   if (!teacherOk && !studentOk) throw new ExamError(401, "That page is not available with this link.");
@@ -439,9 +484,15 @@ export async function updateStudent(teacherKey: string, studentId: string, body:
   const exam = await examByKey(teacherKey);
   const questions = await questionsFor(exam.id);
   const patch = parseStudentPatch(body, questions);
-  const owners = await sql<{ id: string }>("select id from students where id = $1 and exam_id = $2", [studentId, exam.id]);
-  if (!owners[0]) throw new ExamError(404, "That student was not found.");
   await withTransaction(async (query) => {
+    const owners = await query<{ validated_at: string | Date | null }>(
+      "select validated_at from students where id = $1 and exam_id = $2 for update",
+      [studentId, exam.id],
+    );
+    if (!owners[0]) throw new ExamError(404, "That student was not found.");
+    if (owners[0].validated_at && patch.validate !== false) {
+      throw new ExamError(409, "This paper is validated. Reopen it before changing marks.");
+    }
     await query("update students set absent = $2, note = $3 where id = $1", [studentId, patch.absent, patch.note]);
     if (patch.validate === true) await query("update students set validated_at = now() where id = $1", [studentId]);
     if (patch.validate === false) await query("update students set validated_at = null where id = $1", [studentId]);
@@ -456,16 +507,30 @@ export async function updateStudent(teacherKey: string, studentId: string, body:
   return loadDesk(teacherKey);
 }
 
+export async function rotateTeacherKey(teacherKey: string): Promise<{ teacherKey: string }> {
+  const exam = await examByKey(teacherKey);
+  const next = newToken();
+  await sql("update exams set teacher_key_hash = $2 where id = $1", [exam.id, hashKey(next)]);
+  return { teacherKey: next };
+}
+
+export async function deleteExam(teacherKey: string): Promise<void> {
+  const exam = await examByKey(teacherKey);
+  await sql("delete from exams where id = $1", [exam.id]);
+}
+
 export async function buildMarklist(teacherKey: string): Promise<{ filename: string; body: Buffer }> {
   const desk = await loadDesk(teacherKey);
-  const rows: (string | number)[][] = [["SlNo", "AdmNo", "Name", "Marks"]];
+  const book = new ExcelJS.Workbook();
+  const sheetName = desk.exam.subject.replace(/[\\/?*[\]:]/g, " ").trim().slice(0, 31) || "Marks";
+  const sheet = book.addWorksheet(sheetName);
+  sheet.addRow(["SlNo", "AdmNo", "Name", "Marks"]);
   desk.students.forEach((student, index) => {
     const marks = student.absent ? "Absent" : (totalAwarded(student.marks) ?? 0);
-    rows.push([index + 1, student.rollNo, student.name, marks]);
+    const row = sheet.addRow([index + 1, spreadsheetText(student.rollNo), spreadsheetText(student.name), marks]);
+    row.getCell(2).numFmt = "@";
+    row.getCell(3).numFmt = "@";
   });
-  const book = XLSX.utils.book_new();
-  const sheetName = desk.exam.subject.replace(/[\\/?*[\]:]/g, " ").trim().slice(0, 31) || "Marks";
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), sheetName);
-  const body = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  const body = Buffer.from(await book.xlsx.writeBuffer());
   return { filename: `${fileSlug([desk.exam.subject, desk.exam.className])}.xlsx`, body };
 }

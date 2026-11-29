@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SAMPLE_DRAFT, emptyDraft, studentsFromSheet, validateExamDraft, validateMarkDraft } from "../src/lib/drafts";
 import { creationAllowed } from "../src/lib/exam";
+import { parseMaxMarks } from "../src/lib/format";
 import { ExamError } from "../src/lib/errors";
 import type { Question } from "../src/lib/types";
 
@@ -84,6 +85,11 @@ test("class list headers and repeated admission numbers", () => {
     { rollNo: "1401", name: "Meera" },
     { rollNo: "1402", name: "Rohan" },
   ]);
+});
+
+test("maximum marks reject extra decimal places", () => {
+  assert.throws(() => parseMaxMarks("1.239"), /two decimal places/);
+  assert.equal(parseMaxMarks("1.25"), 1.25);
 });
 
 test("creation limits", () => {

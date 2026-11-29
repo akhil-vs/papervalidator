@@ -46,3 +46,15 @@ export function writeActiveKey(key: string) {
 export function clearActiveKey() {
   sessionStorage.removeItem(ACTIVE);
 }
+
+export function replaceDeskKey(previous: string, next: string) {
+  const desks = readDesks().map((desk) => (desk.teacherKey === previous ? { ...desk, teacherKey: next } : desk));
+  localStorage.setItem(DESKS, JSON.stringify(desks));
+  if (readActiveKey() === previous) writeActiveKey(next);
+}
+
+export function forgetDesk(key: string) {
+  const desks = readDesks().filter((desk) => desk.teacherKey !== key);
+  localStorage.setItem(DESKS, JSON.stringify(desks));
+  if (readActiveKey() === key) clearActiveKey();
+}
