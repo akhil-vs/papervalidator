@@ -1,5 +1,6 @@
 import React from "react";
 import type { Metadata } from "next";
+import { AppShell } from "@/src/components/app-shell";
 import "./globals.css";
 
 export const dynamic = "force-dynamic";
@@ -14,15 +15,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body>
-        <a className="skip" href="#main">
-          Skip to content
-        </a>
-        <header className="topbar">
-          <a className="brand" href="/">
-            Paper Validator
-          </a>
-        </header>
-        <main id="main">{children}</main>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

@@ -2,6 +2,7 @@
 
 import React from "react";
 import type { SavedDesk } from "@/src/lib/storage";
+import { formatOpened } from "./display";
 import { EmptyState } from "./ui";
 
 export function SavedPapers({ papers, onOpen }: { papers: SavedDesk[]; onOpen: (key: string) => void }) {
@@ -16,6 +17,7 @@ export function SavedPapers({ papers, onOpen }: { papers: SavedDesk[]; onOpen: (
             <span>{paper.title}</span>
             <span className="muted">
               {paper.className} · {paper.subject}
+              {formatOpened(paper.createdAt) ? ` · ${formatOpened(paper.createdAt)}` : ""}
             </span>
           </button>
         </li>

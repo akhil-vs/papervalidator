@@ -4,15 +4,24 @@ import React, { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, t
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "quiet" | "danger";
+  size?: "default" | "small";
   pending?: boolean;
 };
 
-export function Button({ variant = "primary", pending = false, type = "button", children, disabled, ...props }: ButtonProps) {
+export function Button({
+  variant = "primary",
+  size = "default",
+  pending = false,
+  type = "button",
+  children,
+  disabled,
+  ...props
+}: ButtonProps) {
   return (
     <button
       {...props}
       type={type}
-      className={`button button-${variant}`}
+      className={`button button-${variant}${size === "small" ? " button-small" : ""}`}
       aria-busy={pending || undefined}
       disabled={disabled || pending}
     >

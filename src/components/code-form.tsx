@@ -33,7 +33,7 @@ export function CodeForm({
   return (
     <form className="card" onSubmit={submit} noValidate>
       <h2>Find your paper</h2>
-      <p>Enter the code your teacher sent. You do not need an account.</p>
+      <p>Enter the code your teacher sent. The class link alone does not open your script. You do not need an account.</p>
       {formError ? <Banner tone="error">{formError}</Banner> : null}
       {error ? <Banner tone="error">{error}</Banner> : null}
       <div className="field">

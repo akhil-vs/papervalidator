@@ -33,26 +33,35 @@ export function ScriptPanel({
 
   return (
     <div>
-      <h2>Script</h2>
+      <div className="section-head">
+        <h2>Script</h2>
+        <p className="hint">
+          Page {index + 1} of {pages.length}
+        </p>
+      </div>
       <div className="script-toolbar actions">
-        <Button variant="secondary" onClick={() => setIndex((value) => Math.max(0, value - 1))} disabled={index === 0}>
+        <Button variant="secondary" size="small" onClick={() => setIndex((value) => Math.max(0, value - 1))} disabled={index === 0}>
           Previous page
         </Button>
         <Button
           variant="secondary"
+          size="small"
           onClick={() => setIndex((value) => Math.min(pages.length - 1, value + 1))}
           disabled={index >= pages.length - 1}
         >
           Next page
         </Button>
-        <Button variant="quiet" onClick={() => setZoom((value) => Math.max(0.5, Math.round((value - 0.25) * 100) / 100))} aria-label="Zoom out">
+        <Button variant="quiet" size="small" onClick={() => setZoom((value) => Math.max(0.5, Math.round((value - 0.25) * 100) / 100))} aria-label="Zoom out">
           Zoom out
         </Button>
-        <Button variant="quiet" onClick={() => setZoom((value) => Math.min(3, Math.round((value + 0.25) * 100) / 100))} aria-label="Zoom in">
+        <Button variant="quiet" size="small" onClick={() => setZoom((value) => Math.min(3, Math.round((value + 0.25) * 100) / 100))} aria-label="Zoom in">
           Zoom in
         </Button>
-        <span className="muted" aria-live="polite">
-          {label}
+        <Button variant="quiet" size="small" onClick={() => setZoom(1)}>
+          Fit width
+        </Button>
+        <span className="script-page-label" aria-live="polite">
+          {label} · {Math.round(zoom * 100)}%
         </span>
       </div>
       <div className="script-frame">

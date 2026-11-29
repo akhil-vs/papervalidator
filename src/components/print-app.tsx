@@ -69,6 +69,8 @@ export function PrintApp() {
   return (
     <div className="page stack">
       <div className="card no-print">
+        <h2>Validation sheet</h2>
+        <p className="hint">This sheet shows the marks saved for the student. It does not include the script pages.</p>
         <div className="field">
           <label htmlFor="print-student">Student</label>
           <select id="print-student" value={student?.id ?? ""} onChange={(event) => setStudentId(event.target.value)}>

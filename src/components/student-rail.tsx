@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { scriptStatus } from "@/src/lib/format";
 import type { DeskStudent } from "@/src/lib/types";
+import { Avatar } from "./display";
 import { EmptyState, TextField } from "./ui";
 
 export function StudentRail({
@@ -42,8 +43,13 @@ export function StudentRail({
                 aria-current={selected ? "true" : undefined}
                 onClick={() => onSelect(student.id)}
               >
-                <span>{student.name}</span>
-                <span className="muted">{student.rollNo}</span>
+                <span className="person">
+                  <Avatar name={student.name} />
+                  <span>
+                    <span>{student.name}</span>
+                    <span className="muted">{student.rollNo}</span>
+                  </span>
+                </span>
                 <span className="rail-status">{scriptStatus(student)}</span>
               </button>
             </li>
