@@ -1,18 +1,20 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ClassLedger } from "./class-ledger";
+import { formatOpened } from "./display";
 import { MarkForm } from "./mark-form";
 import { ScriptPanel, type ScriptPage } from "./script-panel";
 import { StudentRail } from "./student-rail";
 import { Banner, Button, CopyField, LoadingBlock } from "./ui";
 import { apiBlob, apiJson, downloadBlob } from "@/src/lib/browser";
 import { markPayload, validateMarkDraft, type MarkDraft } from "@/src/lib/drafts";
-import { classSummary, formatCode, formatMarks } from "@/src/lib/format";
+import { classSummary, fileSlug, formatCode, formatMarks, sumCents, totalAwarded } from "@/src/lib/format";
 import { clearActiveKey, readActiveKey, writeActiveKey } from "@/src/lib/storage";
 import { extractTeacherKey } from "@/src/lib/tokens";
 import type { DeskPayload, DeskStudent } from "@/src/lib/types";
 
-type Pane = "students" | "script" | "marks";
+type View = "class" | "mark";
 
 function draftFrom(student: DeskStudent): MarkDraft {
   return {
@@ -26,6 +28,11 @@ function draftFrom(student: DeskStudent): MarkDraft {
   };
 }
 
+function fileMark(student: DeskStudent): string {
+  if (student.absent) return "Absent";
+  return formatMarks(totalAwarded(student.marks) ?? 0);
+}
+
 export function DeskApp() {
   const [phase, setPhase] = useState<"boot" | "needs-key" | "loading" | "ready" | "error">("boot");
   const [key, setKey] = useState("");
@@ -34,14 +41,17 @@ export function DeskApp() {
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<MarkDraft | null>(null);
   const [savedDraft, setSavedDraft] = useState("");
-  const [pane, setPane] = useState<Pane>("students");
+  const [view, setView] = useState<View>("class");
   const [pending, setPending] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [formError, setFormError] = useState("");
+  const [notice, setNotice] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
   const [pages, setPages] = useState<ScriptPage[]>([]);
   const [pagesState, setPagesState] = useState<"loading" | "empty" | "error" | "ready">("empty");
   const [pageError, setPageError] = useState("");
   const [leaveTarget, setLeaveTarget] = useState<string | null>(null);
+  const [leaveView, setLeaveView] = useState<View>("mark");
   const [linkValue, setLinkValue] = useState("");
   const [linkError, setLinkError] = useState("");
 
@@ -108,12 +118,10 @@ export function DeskApp() {
     let cancelled = false;
     const urls: string[] = [];
     const currentPages = student.pages;
+    setPages([]);
     setPagesState(currentPages.length === 0 ? "empty" : "loading");
     setPageError("");
-    if (currentPages.length === 0) {
-      setPages([]);
-      return;
-    }
+    if (currentPages.length === 0) return;
     void (async () => {
       try {
         const next: ScriptPage[] = [];
@@ -146,40 +154,47 @@ export function DeskApp() {
   const dirty = draft ? JSON.stringify(draft) !== savedDraft : false;
   const origin = typeof window === "undefined" ? "" : window.location.origin;
 
-  function choose(id: string) {
+  function choose(id: string, nextView: View) {
     if (id === selectedId) {
-      setPane("marks");
+      setView(nextView);
       return;
     }
     if (dirty) {
       setLeaveTarget(id);
+      setLeaveView(nextView);
       return;
     }
     setSelectedId(id);
-    setPane(studentHasPages(desk, id) ? "script" : "marks");
+    setView(nextView);
   }
 
-  async function save(next: MarkDraft, intent: "save" | "validate" | "reopen") {
-    if (!desk || !student) return;
+  async function persist(studentId: string, next: MarkDraft, intent: "save" | "validate" | "reopen") {
+    if (!desk) return;
     const problems = validateMarkDraft(next, desk.questions, intent);
     if (Object.keys(problems).length > 0) return;
     setPending(true);
     setFormError("");
+    setNotice("");
     setSavedMessage("");
     try {
-      const payload = await apiJson<DeskPayload>(`/api/students/${student.id}`, {
+      const payload = await apiJson<DeskPayload>(`/api/students/${studentId}`, {
         method: "PATCH",
         headers: { "content-type": "application/json", "x-teacher-key": key },
         body: JSON.stringify(markPayload(next, intent)),
       });
       setDesk(payload);
-      const updated = payload.students.find((item) => item.id === student.id);
-      if (updated) {
-        const fresh = draftFrom(updated);
-        setDraft(fresh);
-        setSavedDraft(JSON.stringify(fresh));
+      if (studentId === selectedId) {
+        const updated = payload.students.find((item) => item.id === studentId);
+        if (updated) {
+          const fresh = draftFrom(updated);
+          setDraft(fresh);
+          setSavedDraft(JSON.stringify(fresh));
+        }
       }
-      setSavedMessage(intent === "validate" ? `Validated ${student.name}.` : intent === "reopen" ? `Reopened ${student.name}.` : `Saved ${student.name}.`);
+      const name = desk.students.find((item) => item.id === studentId)?.name ?? "Student";
+      const message = intent === "validate" ? `Validated ${name}.` : intent === "reopen" ? `Reopened ${name}.` : `Saved ${name}.`;
+      if (view === "class") setNotice(message);
+      else setSavedMessage(message);
     } catch (reason) {
       setFormError(reason instanceof Error ? reason.message : "The marks could not be saved.");
     } finally {
@@ -187,13 +202,23 @@ export function DeskApp() {
     }
   }
 
+  function reopen(id: string) {
+    if (!desk) return;
+    const target = desk.students.find((item) => item.id === id);
+    if (!target) return;
+    void persist(id, draftFrom(target), "reopen");
+  }
+
   async function download() {
+    setDownloading(true);
     setFormError("");
     try {
       const file = await apiBlob("/api/desk/marklist", { headers: { "x-teacher-key": key } });
       downloadBlob(file.blob, file.filename);
     } catch (reason) {
       setFormError(reason instanceof Error ? reason.message : "The mark list could not be downloaded.");
+    } finally {
+      setDownloading(false);
     }
   }
 
@@ -220,7 +245,13 @@ export function DeskApp() {
   if (phase !== "ready" || !desk || !summary) {
     return (
       <div className="page">
-        <h1>Marking desk</h1>
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">Teacher</p>
+            <h1>Marking desk</h1>
+            <p className="lede">Paste the teacher link from the paper you created.</p>
+          </div>
+        </header>
         {error ? <Banner tone="error">{error}</Banner> : null}
         <form className="card" onSubmit={openPasted}>
           <h2>Open a teacher link</h2>
@@ -235,94 +266,243 @@ export function DeskApp() {
     );
   }
 
+  const classLink = `${origin}/s/${desk.exam.studentToken}`;
+  const personalLink = student ? `${classLink}#${student.uploadCode}` : "";
+  const whatsApp = student
+    ? `https://wa.me/?text=${encodeURIComponent(`Please upload your ${desk.exam.subject} script for ${desk.exam.className}: ${personalLink}`)}`
+    : "";
+  const filename = `${fileSlug([desk.exam.subject, desk.exam.className])}.xlsx`;
+  const maxTotal = sumCents(desk.questions.map((question) => question.maxMarks));
+  const validatedShare = summary.students === 0 ? 0 : Math.round((summary.validated / summary.students) * 100);
+  const studentIndex = desk.students.findIndex((item) => item.id === selectedId);
+
   return (
     <div className="page">
-      <div className="stack">
+      <header className="page-head">
         <div>
-          <h1>{desk.exam.title}</h1>
-          <p className="lede">
-            {desk.exam.className} · {desk.exam.subject} · {desk.exam.teacherName}
+          <p className="crumbs">
+            {desk.exam.className} · {desk.exam.subject}
           </p>
+          <h1>{desk.exam.title}</h1>
+          <ul className="meta">
+            <li>Teacher {desk.exam.teacherName}</li>
+            <li>{summary.students} students</li>
+            <li>{summary.scriptsIn} scripts in</li>
+            {formatOpened(desk.exam.createdAt) ? <li>Opened {formatOpened(desk.exam.createdAt)}</li> : null}
+          </ul>
         </div>
-        <ul className="stats" aria-label="Class summary">
-          <li>
-            <strong>{summary.students}</strong> Students
-          </li>
-          <li>
-            <strong>{summary.scriptsIn}</strong> Scripts in
-          </li>
-          <li>
-            <strong>{summary.validated}</strong> Validated
-          </li>
-          <li>
-            <strong>{summary.absent}</strong> Absent
-          </li>
-          <li>
-            <strong>{summary.average == null ? "—" : formatMarks(summary.average)}</strong>
-            <span>Average of validated papers</span>
-          </li>
-        </ul>
-        {formError && !student ? <Banner tone="error">{formError}</Banner> : null}
-        <div className="actions no-print">
-          <Button variant="secondary" onClick={() => void download()}>
-            Download mark list
-          </Button>
-          {student ? (
-            <a className="button button-secondary" href={`/desk/print?student=${student.id}`}>
-              Print sheet
-            </a>
-          ) : null}
+        <div className="view-switch" role="tablist" aria-label="Desk views">
+          <button type="button" role="tab" aria-selected={view === "class"} onClick={() => setView("class")}>
+            Class
+          </button>
+          <button type="button" role="tab" aria-selected={view === "mark"} onClick={() => setView("mark")}>
+            Marking
+          </button>
         </div>
-        <p className="hint">The mark list uses Absent, or the total entered so far. A present paper with no marks counts as 0.</p>
-        <section className="card">
-          <h2>Share</h2>
-          <CopyField label="Class upload link" value={`${origin}/s/${desk.exam.studentToken}`} />
-          {student ? (
-            <p>
-              {student.name} code {formatCode(student.uploadCode)}
-            </p>
-          ) : null}
-        </section>
-        <div className="desk-tabs" role="tablist" aria-label="Desk sections">
-          {(
-            [
-              ["students", "Students"],
-              ["script", "Script"],
-              ["marks", "Marks"],
-            ] as const
-          ).map(([id, label]) => (
-            <Button key={id} role="tab" aria-selected={pane === id} aria-controls={`pane-${id}`} variant={pane === id ? "primary" : "secondary"} onClick={() => setPane(id)}>
-              {label}
+      </header>
+
+      {view === "class" ? (
+        <div className="stack">
+          {formError ? <Banner tone="error">{formError}</Banner> : null}
+          {notice ? <Banner tone="success">{notice}</Banner> : null}
+          <section className="card">
+            <div className="progress-block">
+              <div className="progress-row">
+                <span>Validated</span>
+                <span>
+                  {summary.validated} / {summary.students}
+                </span>
+              </div>
+              <div
+                className="progress"
+                role="progressbar"
+                aria-valuenow={summary.validated}
+                aria-valuemin={0}
+                aria-valuemax={summary.students}
+                aria-label="Validated scripts"
+              >
+                <span style={{ width: `${validatedShare}%` }} />
+              </div>
+            </div>
+            <ul className="stats" aria-label="Class summary">
+              <li>
+                <span>Students</span>
+                <strong>{summary.students}</strong>
+              </li>
+              <li>
+                <span>Scripts in</span>
+                <strong>{summary.scriptsIn}</strong>
+              </li>
+              <li>
+                <span>Validated</span>
+                <strong>{summary.validated}</strong>
+              </li>
+              <li>
+                <span>Absent</span>
+                <strong>{summary.absent}</strong>
+              </li>
+              <li>
+                <span>Average of validated papers</span>
+                <strong>{summary.average == null ? "—" : formatMarks(summary.average)}</strong>
+              </li>
+            </ul>
+            <div className="actions">
+              <Button onClick={() => void download()} pending={downloading}>
+                {downloading ? "Preparing mark list…" : "Download mark list"}
+              </Button>
+              {student ? (
+                <a className="button button-secondary" href={`/desk/print?student=${student.id}`}>
+                  Print sheet
+                </a>
+              ) : null}
+            </div>
+            <p className="hint">The mark list uses Absent, or the total entered so far. A present paper with no marks counts as 0. File name: {filename}.</p>
+          </section>
+
+          <div className="duo">
+            <section className="card">
+              <h2>Student upload link</h2>
+              <p className="hint">One link for the class. Each student still enters their own upload code. No account is required.</p>
+              <CopyField label="Class upload link" value={classLink} />
+              {student ? (
+                <>
+                  <p>
+                    <strong>
+                      {student.name} · {student.rollNo}
+                    </strong>
+                  </p>
+                  <p>Code {formatCode(student.uploadCode)}</p>
+                  <CopyField label={`Link for ${student.name}`} value={personalLink} />
+                  <a className="button button-whatsapp" href={whatsApp} target="_blank" rel="noopener noreferrer">
+                    WhatsApp {student.name}
+                  </a>
+                </>
+              ) : (
+                <p>Select a student to copy their code.</p>
+              )}
+            </section>
+            <section className="card">
+              <div className="section-head">
+                <h2>Questions</h2>
+                <p className="hint">
+                  {desk.questions.length} questions · {formatMarks(maxTotal)} marks
+                </p>
+              </div>
+              <ul className="rubric">
+                {desk.questions.map((question) => (
+                  <li key={question.id}>
+                    <span>{question.label}</span>
+                    <strong>{formatMarks(question.maxMarks)}</strong>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+
+          <section className="card">
+            <ClassLedger
+              students={desk.students}
+              selectedId={selectedId}
+              pending={pending}
+              onSelect={(id) => choose(id, "class")}
+              onOpen={(id) => choose(id, "mark")}
+              onReopen={reopen}
+            />
+          </section>
+
+          <section className="card">
+            <div className="section-head">
+              <div>
+                <h2>Mark list preview</h2>
+                <p className="hint">
+                  The spreadsheet has four columns: SlNo, AdmNo, Name, and Marks. Sheet name:{" "}
+                  {desk.exam.subject.replace(/[\\/?*[\]:]/g, " ").trim().slice(0, 31) || "Marks"}.
+                </p>
+              </div>
+              <Button variant="secondary" onClick={() => void download()} pending={downloading}>
+                {downloading ? "Preparing mark list…" : "Download mark list"}
+              </Button>
+            </div>
+            <p className="hint">Absent stays Absent. A present student with no marks is written as 0.</p>
+            <div className="table-wrap preview-scroll">
+              <table className="preview">
+                <caption className="sr-only">Mark list download</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">SlNo</th>
+                    <th scope="col">AdmNo</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">Marks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {desk.students.map((item, index) => {
+                    const marks = fileMark(item);
+                    return (
+                      <tr key={item.id}>
+                        <td>{index + 1}</td>
+                        <td>{item.rollNo}</td>
+                        <td>{item.name}</td>
+                        <td className={marks === "Absent" ? "mark-absent" : undefined}>{marks}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div className="stack">
+          <div className="actions no-print">
+            <Button variant="secondary" onClick={() => setView("class")}>
+              Back to class
             </Button>
-          ))}
+            <Button variant="secondary" onClick={() => studentIndex > 0 && choose(desk.students[studentIndex - 1].id, "mark")} disabled={studentIndex <= 0}>
+              Previous student
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => studentIndex >= 0 && studentIndex < desk.students.length - 1 && choose(desk.students[studentIndex + 1].id, "mark")}
+              disabled={studentIndex < 0 || studentIndex >= desk.students.length - 1}
+            >
+              Next student
+            </Button>
+            {student ? (
+              <a className="button button-secondary" href={`/desk/print?student=${student.id}`}>
+                Print sheet
+              </a>
+            ) : null}
+          </div>
+          <div className="mark-board">
+            <section className="card rail-card" aria-label="Students">
+              <StudentRail students={desk.students} selectedId={selectedId} onSelect={(id) => choose(id, "mark")} />
+            </section>
+            <section className="card script-card" aria-label="Script">
+              <ScriptPanel state={pagesState} pages={pages} error={pageError} />
+            </section>
+            <section className="card marks-card" aria-label="Marks">
+              {student && draft ? (
+                <MarkForm
+                  studentName={student.name}
+                  questions={desk.questions}
+                  draft={draft}
+                  onChange={setDraft}
+                  validated={Boolean(student.validatedAt)}
+                  pending={pending}
+                  formError={formError}
+                  savedMessage={savedMessage}
+                  onSubmit={(next, intent) => void persist(student.id, next, intent)}
+                  onReopen={() => void persist(student.id, draft, "reopen")}
+                />
+              ) : (
+                <p>Select a student to enter marks.</p>
+              )}
+            </section>
+          </div>
         </div>
-        <div className="desk-board">
-          <section id="pane-students" className={pane === "students" ? "desk-pane is-active" : "desk-pane"} role="tabpanel" aria-label="Students">
-            <StudentRail students={desk.students} selectedId={selectedId} onSelect={choose} />
-          </section>
-          <section id="pane-script" className={`card ${pane === "script" ? "desk-pane is-active" : "desk-pane"}`} role="tabpanel" aria-label="Script">
-            <ScriptPanel state={pagesState} pages={pages} error={pageError} />
-          </section>
-          <section id="pane-marks" className={`card ${pane === "marks" ? "desk-pane is-active" : "desk-pane"}`} role="tabpanel" aria-label="Marks">
-            {student && draft ? (
-              <MarkForm
-                studentName={student.name}
-                questions={desk.questions}
-                draft={draft}
-                onChange={setDraft}
-                validated={Boolean(student.validatedAt)}
-                pending={pending}
-                formError={formError}
-                savedMessage={savedMessage}
-                onSubmit={(next, intent) => void save(next, intent)}
-                onReopen={() => void save(draft, "reopen")}
-              />
-            ) : (
-              <EmptyDesk />
-            )}
-          </section>
-        </div>
-      </div>
+      )}
+
       {leaveTarget ? (
         <div className="dialog-backdrop">
           <div className="dialog" role="alertdialog" aria-labelledby="leave-title" aria-describedby="leave-copy" tabIndex={-1}>
@@ -332,7 +512,7 @@ export function DeskApp() {
               <Button
                 onClick={() => {
                   setSelectedId(leaveTarget);
-                  setPane("marks");
+                  setView(leaveView);
                   setLeaveTarget(null);
                 }}
               >
@@ -347,12 +527,4 @@ export function DeskApp() {
       ) : null}
     </div>
   );
-}
-
-function studentHasPages(desk: DeskPayload | null, id: string): boolean {
-  return Boolean(desk?.students.find((item) => item.id === id)?.pages.length);
-}
-
-function EmptyDesk() {
-  return <p>Select a student to enter marks.</p>;
 }

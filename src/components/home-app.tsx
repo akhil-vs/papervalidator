@@ -8,6 +8,7 @@ import { Banner, Button, CopyField, LoadingBlock } from "./ui";
 import { apiJson } from "@/src/lib/browser";
 import { examPayload, type ExamDraft } from "@/src/lib/drafts";
 import { formatCode } from "@/src/lib/format";
+import { LIMITS } from "@/src/lib/limits";
 import { extractTeacherKey } from "@/src/lib/tokens";
 import { readDesks, rememberDesk, writeActiveKey, type SavedDesk } from "@/src/lib/storage";
 import type { CreatedExam, DeskPayload } from "@/src/lib/types";
@@ -55,9 +56,7 @@ export function HomeApp() {
       setSlips(null);
       setSlipError("");
       try {
-        setSlips(
-          await apiJson<DeskPayload>("/api/desk", { headers: { "x-teacher-key": result.teacherKey } }),
-        );
+        setSlips(await apiJson<DeskPayload>("/api/desk", { headers: { "x-teacher-key": result.teacherKey } }));
       } catch (error) {
         setSlipError(error instanceof Error ? error.message : "The class slips could not be loaded.");
       }
@@ -72,21 +71,34 @@ export function HomeApp() {
 
   return (
     <div className="page">
+      <header className="page-head">
+        <div>
+          <p className="eyebrow">Teacher</p>
+          <h1>Set up a paper</h1>
+          <p className="lede">Collect handwritten scripts, enter marks, and download the class mark list.</p>
+        </div>
+      </header>
       <div className="split">
         <div className="stack">
-          <div>
-            <h1>Set up a paper</h1>
-            <p className="lede">Collect handwritten scripts, enter marks, and download the class mark list.</p>
-          </div>
           {created ? (
-            <section className="card">
-              <h2>Paper created</h2>
-              <Banner tone="info">
-                Anyone with the teacher link can mark this class. Student links still need each upload code.
-              </Banner>
-              <p>
-                {created.title} · {created.className} · {created.subject}
-              </p>
+            <section className="card stack">
+              <div>
+                <h2>Paper created</h2>
+                <p>
+                  {created.title} · {created.className} · {created.subject}
+                </p>
+              </div>
+              <Banner tone="info">Anyone with the teacher link can mark this class. Student links still need each upload code.</Banner>
+              <ul className="stats" aria-label="New paper">
+                <li>
+                  <span>Students</span>
+                  <strong>{created.studentCount}</strong>
+                </li>
+                <li>
+                  <span>Questions</span>
+                  <strong>{created.questionCount}</strong>
+                </li>
+              </ul>
               <CopyField label="Teacher link" value={`${origin}/desk#${created.teacherKey}`} />
               <CopyField label="Class upload link" value={`${origin}/s/${created.studentToken}`} />
               <div className="actions">
@@ -111,7 +123,7 @@ export function HomeApp() {
                           </strong>
                           <span>Code {formatCode(student.uploadCode)}</span>
                           <CopyField label={`Link for ${student.name}`} value={link} />
-                          <a className="button button-secondary" href={`https://wa.me/?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer">
+                          <a className="button button-whatsapp" href={`https://wa.me/?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer">
                             WhatsApp {student.name}
                           </a>
                         </li>
@@ -125,7 +137,7 @@ export function HomeApp() {
             <ExamForm onCreate={(draft) => void create(draft)} pending={pending} formError={formError} />
           )}
         </div>
-        <aside className="stack">
+        <aside className="stack side">
           <section className="card">
             <h2>How it works</h2>
             <ol className="steps">
@@ -133,6 +145,19 @@ export function HomeApp() {
               <li>Send each student their upload link.</li>
               <li>Mark the scripts, validate, and download the mark list.</li>
             </ol>
+          </section>
+          <section className="card">
+            <h2>Accepted files</h2>
+            <ul className="plain-list">
+              <li>Class list: .xlsx with SlNo, AdmNo, and Name on the first row.</li>
+              <li>
+                Up to {LIMITS.maxStudents} students and {LIMITS.maxQuestions} questions.
+              </li>
+              <li>
+                Script pages: JPG, PNG, WEBP, or PDF. {LIMITS.maxPagesPerStudent} pages, {LIMITS.maxFileBytes / (1024 * 1024)} MB each.
+              </li>
+              <li>Validating a paper locks that student's pages.</li>
+            </ul>
           </section>
           <section className="card">
             <h2>Papers on this browser</h2>

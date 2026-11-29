@@ -7,6 +7,7 @@ import { UploadPanel } from "./upload-panel";
 import { Banner, LoadingBlock } from "./ui";
 import { apiBlob, apiJson } from "@/src/lib/browser";
 import { normalizeCode } from "@/src/lib/format";
+import { LIMITS } from "@/src/lib/limits";
 import type { PublicExam, StudentSession } from "@/src/lib/types";
 
 const sessionKey = (token: string) => `paper-validator.session.${token}`;
@@ -151,13 +152,19 @@ export function UploadApp({ token }: { token: string }) {
   }
 
   return (
-    <div className="page stack">
-      <div>
+    <div className="page page-narrow stack">
+      <header className="card hero">
+        <p className="eyebrow">{exam.className}</p>
         <h1>{exam.title}</h1>
         <p className="lede">
-          {exam.className} · {exam.subject} · {exam.teacherName}
+          {exam.subject} · {exam.teacherName}
         </p>
-      </div>
+        <ul className="meta">
+          <li>JPG, PNG, WEBP, or PDF</li>
+          <li>Up to {LIMITS.maxPagesPerStudent} pages</li>
+          <li>{LIMITS.maxFileBytes / (1024 * 1024)} MB each</li>
+        </ul>
+      </header>
       {phase === "code" || !session ? (
         <CodeForm students={exam.students} pending={pending} formError={error} onSubmit={(nextCode, studentId) => void open(nextCode, studentId)} />
       ) : (
