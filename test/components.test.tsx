@@ -57,7 +57,7 @@ test("marking screens", async (t) => {
   const { CodeForm } = await import("../src/components/code-form");
   const { UploadPanel } = await import("../src/components/upload-panel");
   const { SavedPapers } = await import("../src/components/saved-papers");
-  const { TextField } = await import("../src/components/ui");
+  const { ConfirmDialog, TextField } = await import("../src/components/ui");
 
   async function check(name: string, run: () => void) {
     await t.test(name, () => {
@@ -226,5 +226,17 @@ test("marking screens", async (t) => {
     const field = screen.getByLabelText(/Teacher/) as HTMLInputElement;
     assert.equal(field.getAttribute("aria-invalid"), "true");
     assert.equal(field.getAttribute("aria-describedby"), "teacher-error");
+    cleanup();
+    render(
+      <ConfirmDialog
+        title="Leave this student without saving?"
+        copy="The marks you typed for this student have not been saved."
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+    assert.equal(document.activeElement, screen.getByRole("alertdialog"));
   });
 });

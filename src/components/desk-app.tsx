@@ -1,14 +1,15 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { MarkForm } from "./mark-form";
 import { ScriptPanel, type ScriptPage } from "./script-panel";
 import { StudentRail } from "./student-rail";
-import { Banner, Button, CopyField, LoadingBlock } from "./ui";
+import { Banner, Button, ConfirmDialog, CopyField, LoadingBlock } from "./ui";
 import { apiBlob, apiJson, downloadBlob } from "@/src/lib/browser";
 import { markPayload, validateMarkDraft, type MarkDraft } from "@/src/lib/drafts";
 import { classSummary, formatCode, formatMarks } from "@/src/lib/format";
-import { clearActiveKey, readActiveKey, writeActiveKey } from "@/src/lib/storage";
+import { clearActiveKey, forgetDesk, readActiveKey, replaceDeskKey, writeActiveKey } from "@/src/lib/storage";
 import { extractTeacherKey } from "@/src/lib/tokens";
 import type { DeskPayload, DeskStudent } from "@/src/lib/types";
 
@@ -27,6 +28,7 @@ function draftFrom(student: DeskStudent): MarkDraft {
 }
 
 export function DeskApp() {
+  const router = useRouter();
   const [phase, setPhase] = useState<"boot" | "needs-key" | "loading" | "ready" | "error">("boot");
   const [key, setKey] = useState("");
   const [desk, setDesk] = useState<DeskPayload | null>(null);
@@ -44,6 +46,8 @@ export function DeskApp() {
   const [leaveTarget, setLeaveTarget] = useState<string | null>(null);
   const [linkValue, setLinkValue] = useState("");
   const [linkError, setLinkError] = useState("");
+  const [rotatedKey, setRotatedKey] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     const fromHash = extractTeacherKey(window.location.hash ? decodeURIComponent(window.location.hash.slice(1)) : "");
@@ -187,6 +191,37 @@ export function DeskApp() {
     }
   }
 
+  async function rotate() {
+    setFormError("");
+    setPending(true);
+    try {
+      const payload = await apiJson<{ teacherKey: string }>("/api/desk/rotate", {
+        method: "POST",
+        headers: { "x-teacher-key": key },
+      });
+      replaceDeskKey(key, payload.teacherKey);
+      setKey(payload.teacherKey);
+      setRotatedKey(payload.teacherKey);
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : "The teacher link could not be replaced.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function removeExam() {
+    setConfirmDelete(false);
+    setPending(true);
+    try {
+      await apiJson("/api/desk", { method: "DELETE", headers: { "x-teacher-key": key } });
+      forgetDesk(key);
+      router.push("/");
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : "The paper could not be deleted.");
+      setPending(false);
+    }
+  }
+
   async function download() {
     setFormError("");
     try {
@@ -272,7 +307,19 @@ export function DeskApp() {
               Print sheet
             </a>
           ) : null}
+          <Button variant="secondary" onClick={() => void rotate()} pending={pending}>
+            Replace teacher link
+          </Button>
+          <Button variant="danger" onClick={() => setConfirmDelete(true)} pending={pending}>
+            Delete paper
+          </Button>
         </div>
+        {rotatedKey ? (
+          <div className="card">
+            <Banner tone="info">The previous teacher link no longer works. Copy the new one before you leave this page.</Banner>
+            <CopyField label="New teacher link" value={`${origin}/desk#${rotatedKey}`} />
+          </div>
+        ) : null}
         <p className="hint">The mark list uses Absent, or the total entered so far. A present paper with no marks counts as 0.</p>
         <section className="card">
           <h2>Share</h2>
@@ -324,26 +371,28 @@ export function DeskApp() {
         </div>
       </div>
       {leaveTarget ? (
-        <div className="dialog-backdrop">
-          <div className="dialog" role="alertdialog" aria-labelledby="leave-title" aria-describedby="leave-copy" tabIndex={-1}>
-            <h2 id="leave-title">Leave this student without saving?</h2>
-            <p id="leave-copy">The marks you typed for this student have not been saved.</p>
-            <div className="actions">
-              <Button
-                onClick={() => {
-                  setSelectedId(leaveTarget);
-                  setPane("marks");
-                  setLeaveTarget(null);
-                }}
-              >
-                Discard changes
-              </Button>
-              <Button variant="secondary" onClick={() => setLeaveTarget(null)}>
-                Keep editing
-              </Button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title="Leave this student without saving?"
+          copy="The marks you typed for this student have not been saved."
+          confirmLabel="Discard changes"
+          cancelLabel="Keep editing"
+          onConfirm={() => {
+            setSelectedId(leaveTarget);
+            setPane("marks");
+            setLeaveTarget(null);
+          }}
+          onCancel={() => setLeaveTarget(null)}
+        />
+      ) : null}
+      {confirmDelete ? (
+        <ConfirmDialog
+          title="Delete this paper?"
+          copy="The class, scripts, and marks are removed. This cannot be undone."
+          confirmLabel="Delete paper"
+          cancelLabel="Keep paper"
+          onConfirm={() => void removeExam()}
+          onCancel={() => setConfirmDelete(false)}
+        />
       ) : null}
     </div>
   );

@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
+
+async function workbook(rows: (string | number)[][]) {
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet("Class");
+  rows.forEach((row) => sheet.addRow(row));
+  return Buffer.from(await book.xlsx.writeBuffer());
+}
+
+async function sheetRows(bytes: ArrayBuffer) {
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(Buffer.from(bytes) as unknown as Parameters<ExcelJS.Xlsx["load"]>[0]);
+  const rows: unknown[][] = [];
+  book.worksheets[0].eachRow((row) => {
+    const values = row.values as unknown[];
+    rows.push(values.slice(1));
+  });
+  return rows;
+}
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -114,6 +132,11 @@ test("teacher desk, student upload, and mark list", async () => {
     params: Promise.resolve({ id: withPage.pages[0].id }),
   });
   assert.equal(hidden.status, 401);
+  const wrongCode = await pageFile.GET(
+    new Request(`http://localhost/api/pages/${withPage.pages[0].id}`, { headers: { "x-upload-code": "AAAAAAAA" } }),
+    { params: Promise.resolve({ id: withPage.pages[0].id }) },
+  );
+  assert.equal(wrongCode.status, 401);
 
   const tooHigh = await students.PATCH(
     new Request(`http://localhost/api/students/${meera.id}`, {
@@ -157,6 +180,21 @@ test("teacher desk, student upload, and mark list", async () => {
   assert.ok(savedMeera?.validatedAt);
   assert.equal(savedMeera?.marks[0].awarded, 4.5);
   assert.equal(savedMeera?.marks[0].comment, "sign error");
+
+  const edited = await students.PATCH(
+    new Request(`http://localhost/api/students/${meera.id}`, {
+      method: "PATCH",
+      headers: { "x-teacher-key": created.teacherKey, "content-type": "application/json" },
+      body: JSON.stringify({
+        absent: false,
+        note: "Changed after validation.",
+        validate: null,
+        marks: loaded.questions.map((question) => ({ questionId: question.id, awarded: "1", comment: "" })),
+      }),
+    }),
+    { params: Promise.resolve({ id: meera.id }) },
+  );
+  assert.equal(edited.status, 409);
 
   const lockedUpload = new FormData();
   lockedUpload.set("page", new File([png], "again.png", { type: "image/png" }));
@@ -213,31 +251,31 @@ test("teacher desk, student upload, and mark list", async () => {
   const list = await marklist.GET(new Request("http://localhost/api/desk/marklist", { headers: { "x-teacher-key": created.teacherKey } }));
   assert.equal(list.status, 200);
   assert.match(list.headers.get("content-disposition") ?? "", /mathematics-10-a\.xlsx/);
-  const book = XLSX.read(Buffer.from(await list.arrayBuffer()));
-  const rows = XLSX.utils.sheet_to_json<(string | number)[]>(book.Sheets[book.SheetNames[0]], { header: 1 });
+  const rows = await sheetRows(await list.arrayBuffer());
   assert.deepEqual(rows[0], ["SlNo", "AdmNo", "Name", "Marks"]);
   assert.deepEqual(rows[1], [1, "1401", "Meera", 12.5]);
   assert.deepEqual(rows[2], [2, "1402", "Rohan", "Absent"]);
 
-  const sheet = XLSX.utils.aoa_to_sheet([
-    ["SlNo", "AdmNo", "Name"],
-    [1, "15", "Ada"],
-  ]);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, sheet, "Class");
-  const xlsx = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
   const rosterForm = new FormData();
-  rosterForm.set("file", new File([new Uint8Array(xlsx)], "class.xlsx"));
+  rosterForm.set("file", new File([new Uint8Array(await workbook([["SlNo", "AdmNo", "Name"], [1, "15", "Ada"]]))], "class.xlsx"));
   const rosterResponse = await roster.POST(new Request("http://localhost/api/roster", { method: "POST", body: rosterForm }));
   assert.equal(rosterResponse.status, 200);
+  assert.equal((Object.prototype as { polluted?: unknown }).polluted, undefined);
   assert.deepEqual(await rosterResponse.json(), { students: [{ rollNo: "15", name: "Ada" }] });
 
-  const badBook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(badBook, XLSX.utils.aoa_to_sheet([["Name"], ["Ada"]]), "Class");
   const badForm = new FormData();
-  badForm.set("file", new File([new Uint8Array(XLSX.write(badBook, { type: "buffer", bookType: "xlsx" }) as Buffer)], "bad.xlsx"));
+  badForm.set("file", new File([new Uint8Array(await workbook([["Name"], ["Ada"]]))], "bad.xlsx"));
   const badRoster = await roster.POST(new Request("http://localhost/api/roster", { method: "POST", body: badForm }));
   assert.equal(badRoster.status, 400);
+
+  const huge = await exams.POST(
+    new Request("http://localhost/api/exams", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "x".repeat(LIMITS.maxJsonBytes) }),
+    }),
+  );
+  assert.equal(huge.status, 413);
 
   const second = await exams.POST(
     new Request("http://localhost/api/exams", {
@@ -249,21 +287,58 @@ test("teacher desk, student upload, and mark list", async () => {
         subject: "Science",
         teacherName: "Isha",
         questions: [{ label: "1", maxMarks: 2 }],
-        students: [{ rollNo: "1", name: "Lila" }],
+        students: [{ rollNo: "1", name: "=1+1" }],
       }),
     }),
   );
-  const quiz = (await second.json()) as { studentToken: string };
-  for (let attempt = 0; attempt < 30; attempt += 1) {
+  const quiz = (await second.json()) as { teacherKey: string; studentToken: string };
+  const quizDesk = await desk.GET(new Request("http://localhost/api/desk", { headers: { "x-teacher-key": quiz.teacherKey } }));
+  const lila = ((await quizDesk.json()) as { students: { id: string; uploadCode: string }[] }).students[0];
+  const formula = await marklist.GET(new Request("http://localhost/api/desk/marklist", { headers: { "x-teacher-key": quiz.teacherKey } }));
+  const formulaRows = await sheetRows(await formula.arrayBuffer());
+  assert.equal(String(formulaRows[1]?.[2]).startsWith("="), false);
+  assert.match(String(formulaRows[1]?.[2]), /=1\+1/);
+  for (let attempt = 0; attempt < 29; attempt += 1) {
     const failure = await session.POST(
       new Request("http://localhost/api/join/quiz/session", { method: "POST", body: JSON.stringify({ code: "00000000" }) }),
       { params: Promise.resolve({ token: quiz.studentToken }) },
     );
     assert.equal(failure.status, 401);
   }
+  const known = await session.POST(
+    new Request("http://localhost/api/join/quiz/session", { method: "POST", body: JSON.stringify({ code: lila.uploadCode }) }),
+    { params: Promise.resolve({ token: quiz.studentToken }) },
+  );
+  assert.equal(known.status, 200);
+  const counted = await session.POST(
+    new Request("http://localhost/api/join/quiz/session", { method: "POST", body: JSON.stringify({ code: "00000000" }) }),
+    { params: Promise.resolve({ token: quiz.studentToken }) },
+  );
+  assert.equal(counted.status, 401);
   const limited = await session.POST(
     new Request("http://localhost/api/join/quiz/session", { method: "POST", body: JSON.stringify({ code: "00000000" }) }),
     { params: Promise.resolve({ token: quiz.studentToken }) },
   );
   assert.equal(limited.status, 429);
+  const uploadBody = new FormData();
+  uploadBody.set("page", new File([png], "late.png", { type: "image/png" }));
+  const uploadLocked = await pages.POST(
+    new Request(`http://localhost/api/students/${lila.id}/pages`, {
+      method: "POST",
+      headers: { "x-upload-code": lila.uploadCode },
+      body: uploadBody,
+    }),
+    { params: Promise.resolve({ id: lila.id }) },
+  );
+  assert.equal(uploadLocked.status, 429);
+
+  const env = process.env as { NODE_ENV?: string };
+  const previousEnv = env.NODE_ENV;
+  env.NODE_ENV = "production";
+  try {
+    const { sql } = await import("../src/lib/db");
+    await assert.rejects(() => sql("select 1"), /DATABASE_URL/);
+  } finally {
+    env.NODE_ENV = previousEnv;
+  }
 });
