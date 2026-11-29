@@ -7,7 +7,8 @@ export function json(data: unknown, status = 200): Response {
 
 export function fail(error: unknown): Response {
   if (error instanceof ExamError) return json({ error: error.message }, error.status);
-  console.error(error instanceof Error ? error.name : "Error");
+  const code = typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : "";
+  console.error(error instanceof Error ? `${error.name}${code ? ` ${code}` : ""}` : "Error");
   return json({ error: "Something went wrong. Try again." }, 500);
 }
 
