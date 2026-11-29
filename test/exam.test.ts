@@ -338,6 +338,22 @@ test("teacher desk, student upload, and mark list", async () => {
   try {
     const { sql } = await import("../src/lib/db");
     await assert.rejects(() => sql("select 1"), /DATABASE_URL/);
+    const unconfigured = await exams.POST(
+      new Request("http://localhost/api/exams", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: "Quiz",
+          className: "9 B",
+          subject: "Science",
+          teacherName: "Isha",
+          questions: [{ label: "1", maxMarks: 2 }],
+          students: [{ rollNo: "1", name: "Ada" }],
+        }),
+      }),
+    );
+    assert.equal(unconfigured.status, 503);
+    assert.match(((await unconfigured.json()) as { error: string }).error, /DATABASE_URL/);
   } finally {
     env.NODE_ENV = previousEnv;
   }

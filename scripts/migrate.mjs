@@ -1,7 +1,38 @@
 import { readdir, readFile } from "node:fs/promises";
+import { setDefaultResultOrder } from "node:dns";
 import pg from "pg";
 
-const url = process.env.DATABASE_URL?.trim() ?? "";
+setDefaultResultOrder("ipv4first");
+
+const CERT_ERRORS = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+]);
+
+function clientConfig(connectionString, insecure) {
+  if (!insecure) return { connectionString };
+  const parsed = new URL(connectionString);
+  parsed.searchParams.delete("sslmode");
+  return { connectionString: parsed.toString(), ssl: { rejectUnauthorized: false } };
+}
+
+async function openClient(connectionString) {
+  const client = new pg.Client(clientConfig(connectionString, false));
+  try {
+    await client.connect();
+    return client;
+  } catch (error) {
+    await client.end().catch(() => undefined);
+    if (!CERT_ERRORS.has(error?.code)) throw error;
+    const retry = new pg.Client(clientConfig(connectionString, true));
+    await retry.connect();
+    return retry;
+  }
+}
+
+const url = process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || "";
 const files = (await readdir("migrations").catch(() => []))
   .filter((file) => file.endsWith(".sql"))
   .sort();
@@ -11,10 +42,8 @@ if (url === "" || files.length === 0) {
   process.exit(0);
 }
 
-const client = new pg.Client({
-  connectionString: process.env.DATABASE_URL_UNPOOLED?.trim() || url,
-});
-await client.connect();
+const direct = process.env.DATABASE_URL_UNPOOLED?.trim() || process.env.POSTGRES_URL_NON_POOLING?.trim() || url;
+const client = await openClient(direct);
 try {
   await client.query("set lock_timeout = '60s'");
   await client.query("select pg_advisory_lock(7272741)");
