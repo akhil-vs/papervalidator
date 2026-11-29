@@ -41,6 +41,10 @@ export function PrintApp() {
     };
   }, []);
 
+  useEffect(() => {
+    if (requested) setStudentId(requested);
+  }, [requested]);
+
   if (phase === "loading") {
     return (
       <div className="page">

@@ -29,8 +29,24 @@ export function teacherKeyFrom(request: Request): string | null {
 }
 
 export function codesEqual(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  if (a.length === 0 || a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  return bytesEqual(Buffer.from(left), Buffer.from(right));
+}
+
+export function hashesEqual(left: string, right: string): boolean {
+  return bytesEqual(Buffer.from(left), Buffer.from(right));
+}
+
+export function requestAddress(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
+  const address = forwarded || request.headers.get("x-real-ip")?.trim() || "local";
+  return address.slice(0, 200);
+}
+
+export function addressHash(address: string): string {
+  return createHash("sha256").update(address).digest("hex");
+}
+
+function bytesEqual(left: Buffer, right: Buffer): boolean {
+  if (left.length === 0 || left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
 }

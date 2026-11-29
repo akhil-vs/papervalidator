@@ -1,3 +1,4 @@
+import { addressHash, requestAddress } from "@/src/lib/auth";
 import { openSession } from "@/src/lib/exam";
 import { asRecord } from "@/src/lib/format";
 import { fail, json, readJson } from "@/src/lib/http";
@@ -13,7 +14,7 @@ export async function POST(request: Request, context: Context) {
     const body = asRecord(await readJson(request));
     const code = typeof body.code === "string" ? body.code : "";
     const studentId = typeof body.studentId === "string" && body.studentId ? body.studentId : undefined;
-    return json(await openSession(token, code, studentId));
+    return json(await openSession(token, code, addressHash(requestAddress(request)), studentId));
   } catch (error) {
     return fail(error);
   }

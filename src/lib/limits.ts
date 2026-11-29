@@ -1,6 +1,7 @@
 export const LIMITS = {
   maxExams: 2000,
   maxCreatesPerHour: 120,
+  maxCreatesPerAddressPerHour: 10,
   maxStudents: 200,
   maxQuestions: 40,
   maxPagesPerStudent: 8,

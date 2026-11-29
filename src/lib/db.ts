@@ -10,7 +10,14 @@ let localChain: Promise<unknown> = Promise.resolve();
 export type Row = Record<string, unknown>;
 export type Query = <T = Row>(text: string, params?: unknown[]) => Promise<T[]>;
 
+function assertConfigured() {
+  if (databaseUrl === "" && process.env.NODE_ENV === "production") {
+    throw new Error("DATABASE_URL is required in production.");
+  }
+}
+
 export async function sql<T = Row>(text: string, params: unknown[] = []): Promise<T[]> {
+  assertConfigured();
   if (databaseUrl !== "") {
     pool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
     return (await pool.query(text, params)).rows as T[];
@@ -19,6 +26,7 @@ export async function sql<T = Row>(text: string, params: unknown[] = []): Promis
 }
 
 export async function withTransaction<T>(fn: (query: Query) => Promise<T>): Promise<T> {
+  assertConfigured();
   if (databaseUrl !== "") {
     pool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
     const client = await pool.connect();

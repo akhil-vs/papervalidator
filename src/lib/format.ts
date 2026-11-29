@@ -40,13 +40,25 @@ export function parseAwarded(input: unknown, maxMarks: number): number | null {
 }
 
 export function parseMaxMarks(input: unknown): number {
-  const value = typeof input === "number" ? input : typeof input === "string" ? Number(input.trim()) : NaN;
-  if (!Number.isFinite(value) || value <= 0 || value > 1000) {
+  if (typeof input !== "number" && typeof input !== "string") {
     throw new ExamError(400, "Maximum marks must be greater than 0 and at most 1000.");
   }
-  const rounded = Math.round(value * 100) / 100;
-  if (rounded <= 0) throw new ExamError(400, "Maximum marks must be greater than 0.");
-  return rounded;
+  const text = String(input).trim();
+  if (/^\d+\.\d{3,}$/.test(text)) {
+    throw new ExamError(400, "Enter maximum marks with at most two decimal places.");
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+    throw new ExamError(400, "Maximum marks must be greater than 0 and at most 1000.");
+  }
+  const value = Number(text);
+  if (value <= 0 || value > 1000) {
+    throw new ExamError(400, "Maximum marks must be greater than 0 and at most 1000.");
+  }
+  return value;
+}
+
+export function spreadsheetText(value: string): string {
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
 }
 
 export function compareRoll(a: string, b: string): number {

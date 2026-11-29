@@ -2,6 +2,8 @@ import React from "react";
 import type { Metadata } from "next";
 import "./globals.css";
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: { default: "Paper Validator", template: "%s · Paper Validator" },
   description: "Collect handwritten scripts, mark a class, and download the mark list.",

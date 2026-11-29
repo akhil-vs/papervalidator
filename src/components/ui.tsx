@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import React, { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "quiet" | "danger";
@@ -183,6 +183,71 @@ export function CopyField({ label, value }: { label: string; value: string }) {
         {copied ? "Copied" : "Copy"}
       </Button>
       {error ? <p className="field-error">{error}</p> : null}
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  copy,
+  confirmLabel,
+  cancelLabel,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  copy: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+
+  useEffect(() => {
+    previous.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    ref.current?.focus();
+    const node = ref.current;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        cancel.current();
+        return;
+      }
+      if (event.key !== "Tab" || !node) return;
+      const items = [...node.querySelectorAll<HTMLElement>("button")];
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      previous.current?.focus();
+    };
+  }, []);
+
+  return (
+    <div className="dialog-backdrop">
+      <div ref={ref} className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-copy" tabIndex={-1}>
+        <h2 id="confirm-title">{title}</h2>
+        <p id="confirm-copy">{copy}</p>
+        <div className="actions">
+          <Button onClick={onConfirm}>{confirmLabel}</Button>
+          <Button variant="secondary" onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
